@@ -1,131 +1,171 @@
-# Automated Multi-Framework COSMIC Function Point (AMF-CFP)
+# AMF-CFP — Automated Multi-Framework COSMIC Function Points
 
-Herramienta para medir automáticamente el tamaño funcional de aplicaciones Java en
-**COSMIC Function Points (CFP)**, mediante análisis estático de bytecode. Soporta
-varios frameworks:
+Measures the **functional size of Java applications in COSMIC Function Points (CFP, ISO/IEC 19761)** by statically analyzing compiled **bytecode**. You don't need to read the source or bring in a certified measurer: point the tool at a project and get a JSON report.
 
-| Framework | Cómo se analiza |
+Supports **Spring Boot**, **Jakarta EE** and **Quarkus**, and measures whole **microservice architectures** service by service.
+
+![AMF-CFP measuring spring-petclinic-microservices: 4 services, 41 CFP in total](docs/demo.gif)
+
+▶ **[Watch the full demo on YouTube](https://www.youtube.com/watch?v=aOQMl-zEzC4)** (5 min, Spanish)
+
+---
+
+## Results
+
+| | |
 |---|---|
-| **Spring Boot** | Adaptador Spring Boot (`@RestController`, Spring Data, Feign, RestTemplate, WebClient, etc.) |
-| **Jakarta EE** | Adaptador Jakarta EE (JAX-RS, CDI, EJB, JPA) |
-| **Quarkus** | Se detecta automáticamente y se analiza con el adaptador Jakarta EE (JAX-RS, CDI, Panache, REST Client). En la consola aparece como `Framework: Jakarta EE`. |
+| **Accuracy** | **96.9%** against expert manual measurement |
+| **Exact match** | **14 of 20** benchmark applications |
+| **Validation** | 30 software practitioners |
+| **Published** | CONISOFT 2026, forthcoming in the IEEE Computer Society proceedings |
 
-También analiza arquitecturas de **microservicios**: si la ruta contiene varios
-proyectos (por ejemplo, un multi-módulo Maven), mide cada servicio por separado y
-genera un total del sistema.
+Built as the research artifact of an M.S. in Engineering Sciences thesis at the Instituto Tecnológico de Sonora (2024–2026).
 
-Desarrollada como artefacto de la tesis de Maestría de Israel Parra Cámara.
+## What it measures
 
-## Cómo funciona
+COSMIC counts the **data movements** of every functional process. Each one is worth exactly 1 CFP:
 
-Para cada proyecto encontrado en la ruta indicada, la herramienta:
+| Movement | Meaning | Detected from |
+|---|---|---|
+| **Entry (E)** | Data enters from a user | REST endpoints (`@GetMapping`, `@PostMapping`, JAX-RS `@Path`…) |
+| **Exit (X)** | Data leaves to a user | Endpoint responses |
+| **Read (R)** | Data read from storage | JPA, Spring Data, Panache, JDBC calls |
+| **Write (W)** | Data written to storage | `save`, `persist`, `delete`, update queries |
 
-1. Escanea el proyecto y detecta el framework (Spring Boot / Jakarta EE / Quarkus).
-2. Compila el proyecto con su herramienta de build (Maven o Gradle).
-3. Prepara el artefacto generado (JAR/WAR).
-4. Analiza el bytecode con ASM y detecta los movimientos de datos COSMIC
-   (Entry, Exit, Read, Write) de cada proceso funcional.
-5. Exporta un reporte JSON con el total de CFP por proyecto.
+`Total CFP = Entries + Exits + Reads + Writes`
 
-Las fronteras de cada framework se definen en archivos JSON dentro de `config/`.
+## How it works
 
-## Estructura
+For each project found under the given path, the tool:
+
+1. **Scans** the folder and **detects the framework** (Spring Boot, Jakarta EE or Quarkus).
+2. **Builds** the project with its own build tool (Maven or Gradle), or reuses an existing JAR/WAR.
+3. **Prepares the artifact** by extracting and indexing every class file.
+4. **Analyzes the bytecode** with ASM 9.6 and Java Reflection. It finds controllers, services and repositories, walks the call graph recursively (with cycle detection) and classifies each data movement.
+5. **Exports a JSON report** with the CFP of each service and the system total.
+
+Framework boundaries and persistence heuristics live in JSON files under `config/`, so you can add support for a new framework without changing code.
+
+### Architecture
+
+The tool is split into 10 decoupled subsystems, built with the Strategy, Adapter and Factory patterns:
+
+| # | Subsystem | Interface | Responsibility |
+|---|---|---|---|
+| 01 | Orchestrator | CLI entry point | Runs the pipeline and builds the report |
+| 02 | Project Scanner | `IProjectScanner` | Finds projects, JARs and WARs |
+| 03 | Framework Detector | `IFrameworkDetector` | Identifies Spring Boot / Jakarta EE / Quarkus |
+| 04 | Build & Compilation | `IBuildExecutor` | Compiles sources when needed |
+| 05 | Artifact Preparation | `IArtifactPreparator` | Extracts and indexes class files |
+| 06 | COSMIC Core Engine | `ICosmicAnalyzer` | Traverses the call graph and counts movements |
+| 07 | Framework Abstraction Layer | `IFrameworkStrategy` | Framework-specific strategies |
+| 08 | Lambda Annotation Module | `@CosmicLambda` | Movements hidden inside lambdas |
+| 09 | Configuration | `IConfigurationLoader` | Loads JSON boundary rules |
+| 10 | Persistence Heuristic Engine | `IPersistenceHeuristicEngine` | Classifies persistence calls as Read or Write |
 
 ```
 .
-├── pom.xml                  # Proyecto principal (analizador)
+├── pom.xml                  # Analyzer
 ├── config/
-│   ├── common/              # Fronteras comunes a todos los frameworks
-│   └── frameworks/          # Fronteras específicas (springboot, jakartaee)
+│   ├── common/              # Boundaries shared by all frameworks
+│   └── frameworks/          # Spring Boot and Jakarta EE boundaries
 ├── src/main/java/com/emir/analyzer/
-│   ├── orchestrator/        # Punto de entrada (SpringJarAnalyzer)
+│   ├── orchestrator/        # Entry point (SpringJarAnalyzer)
 │   ├── scanner/  detector/  build/  artifact/
-│   ├── framework/           # Adaptadores y estrategias por framework
-│   ├── engine/              # Motor de conteo COSMIC
-│   ├── heuristics/          # Heurísticas de detección de persistencia
-│   └── ...
-└── cosmic-annotations/      # Librería con la anotación @CosmicLambda
+│   ├── framework/           # Framework adapters and strategies
+│   ├── engine/              # COSMIC counting engine
+│   ├── heuristics/          # Persistence heuristics
+│   └── config/  annotations/  utils/
+└── cosmic-annotations/      # Library with the @CosmicLambda annotation
 ```
 
-`cosmic-annotations` es una librería aparte que el analizador usa como dependencia.
-Contiene `@CosmicLambda`, una anotación para marcar movimientos de datos dentro de
-expresiones lambda, que el análisis estático no puede detectar por sí solo.
+| Framework | How it is analyzed |
+|---|---|
+| **Spring Boot** | Spring Boot adapter: `@RestController`, Spring Data, Feign, RestTemplate, WebClient |
+| **Jakarta EE** | Jakarta EE adapter: JAX-RS, CDI, EJB, JPA |
+| **Quarkus** | Detected automatically and analyzed with the Jakarta EE adapter (JAX-RS, CDI, Panache, REST Client). The console shows `Framework: Jakarta EE`. |
 
-## Requisitos
+**Known limitation:** static analysis can't see data movements inside Java lambdas. For those cases, annotate the method with `@CosmicLambda` (from `cosmic-annotations`) to declare them explicitly.
 
-- Java 17 o superior
+## Requirements
+
+- Java 17 or later (**Java 17 recommended**)
 - Maven 3.9+
 
-> **Recomendación: usa Java 17.** La herramienta compila el proyecto que vas a medir
-> con el JDK activo. Los proyectos antiguos (por ejemplo, Java 11 con versiones viejas
-> de Lombok) no compilan con Java 21 y sus servicios quedan fuera del conteo. Con
-> Java 17 funcionan tanto los proyectos antiguos como los recientes (Spring Boot 3/4,
-> Quarkus 3).
+> The tool compiles the measured project with the active JDK. Older projects (for example, Java 11 with old Lombok versions) don't compile on Java 21, and their services are left out of the count. Java 17 handles both old and recent projects (Spring Boot 3/4, Quarkus 3).
 >
-> En PowerShell puedes activar Java 17 solo para la ventana actual:
->
+> PowerShell, for the current window only:
 > ```powershell
 > $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 > $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 > ```
 
-## Compilación
+## Build
 
-`cosmic-annotations` no está publicada en Maven Central, así que primero hay que
-instalarla en el repositorio local de Maven:
+`cosmic-annotations` isn't on Maven Central, so install it locally first:
 
 ```bash
 mvn -f cosmic-annotations/pom.xml install
-```
-
-Después se compila el analizador:
-
-```bash
 mvn package
 ```
 
-Se genera el JAR ejecutable `target/spring-analyzer-2.0-REFACTORED.jar`.
+This produces `target/spring-analyzer-2.0-REFACTORED.jar`.
 
-## Uso
+## Usage
 
-Ejecuta la herramienta **desde la raíz del repositorio**, porque los archivos de
-`config/` se cargan con rutas relativas al directorio de trabajo:
+Run it **from the repository root**, because the `config/` files are loaded relative to the working directory:
 
 ```bash
-java -jar target/spring-analyzer-2.0-REFACTORED.jar -p /ruta/a/proyectos -o /ruta/salida
+java -jar target/spring-analyzer-2.0-REFACTORED.jar -p /path/to/projects -o /path/to/output
 ```
 
-| Opción | Descripción |
+| Option | Description |
 |---|---|
-| `-p`, `--project` | Ruta del proyecto o carpeta raíz con varios proyectos |
-| `-o`, `--output`  | Directorio donde se guardan los reportes |
-| `-c`, `--config`  | Ruta de un archivo de fronteras personalizado (opcional) |
-| `-s`, `--scan`    | Paquetes a escanear (opcional) |
+| `-p`, `--project` | A project, or a root folder with several projects |
+| `-o`, `--output`  | Folder where reports are written |
+| `-c`, `--config`  | Custom boundary file (optional) |
+| `-s`, `--scan`    | Packages to scan (optional) |
 
-El reporte se guarda como `<nombre-del-proyecto>.json` en el directorio de salida,
-con el total de CFP, los movimientos (Entry, Exit, Read, Write) y los CFP por clase
-de cada servicio.
+The report is saved as `<project-name>.json`. Example for [spring-petclinic-microservices](https://github.com/spring-petclinic/spring-petclinic-microservices):
 
-## Uso desde IntelliJ IDEA
+```json
+{
+  "projectName" : "spring-petclinic-microservices-main",
+  "totalCFP" : 41,
+  "microservices" : [ {
+    "name" : "spring-petclinic-customers-service",
+    "totalCFP" : 27,
+    "movements" : { "entries" : 8, "exits" : 6, "reads" : 9, "writes" : 4 },
+    "cfpByClass" : {
+      "org.springframework.samples.petclinic.customers.web.PetResource" : 15,
+      "org.springframework.samples.petclinic.customers.web.OwnerResource" : 12
+    }
+  }, {
+    "name" : "spring-petclinic-vets-service",
+    "totalCFP" : 3,
+    "movements" : { "entries" : 1, "exits" : 1, "reads" : 1, "writes" : 0 }
+  } ]
+}
+```
+_Excerpt. The full report also includes genai-service (2 CFP) and visits-service (9 CFP)._
 
-1. **File → New → Project from Version Control** y pega la URL de este repositorio
-   (o abre la carpeta ya clonada). IntelliJ detecta el `pom.xml` automáticamente.
-2. En **File → Project Structure → Project → SDK**, selecciona un **JDK 17**.
-3. Instala `cosmic-annotations` una sola vez. En la terminal de IntelliJ:
+### From IntelliJ IDEA
 
-   ```bash
-   mvn -f cosmic-annotations/pom.xml install
-   ```
+1. **File → New → Project from Version Control**, then paste this repository's URL.
+2. **File → Project Structure → Project → SDK:** choose **JDK 17**.
+3. Run `mvn -f cosmic-annotations/pom.xml install` once in the terminal, then **Reload All Maven Projects**.
+4. Open `src/main/java/com/emir/analyzer/orchestrator/SpringJarAnalyzer.java` and run it once. With no arguments it prints the help.
+5. In **Run → Edit Configurations → SpringJarAnalyzer**:
+   - **Program arguments:** `-p "C:\path\to\project" -o "C:\path\to\output"`
+   - **Working directory:** the repository root (the default). Any other folder won't find `config/`.
+6. Run it again.
 
-   Después, en la ventana **Maven**, pulsa **Reload All Maven Projects**.
-4. Abre `src/main/java/com/emir/analyzer/orchestrator/SpringJarAnalyzer.java` y
-   ejecútalo una vez con el botón ▶ (sin argumentos muestra la ayuda).
-5. En **Run → Edit Configurations**, en la configuración `SpringJarAnalyzer`:
-   - **Program arguments:** `-p "C:\ruta\al\proyecto" -o "C:\ruta\salida"`
-   - **Working directory:** la carpeta raíz del repositorio (es el valor por
-     defecto). Si apunta a otra carpeta, no encuentra `config/`.
-6. Ejecuta de nuevo con ▶.
+## Publications
 
-## Autor
+- **Automated COSMIC functional size measurement via static analysis of bytecode.** CONISOFT 2026, the 14th International Conference on Software Engineering Research and Innovation, Zacatecas, México. Forthcoming in the IEEE Computer Society proceedings.
+- **Understanding and implementing the COSMIC method: an empirical study.** AVIIES 2025, the 15th Symposium on Engineering Research Advances in Sonora.
 
-Israel Parra Cámara
+## Author
+
+**Israel Parra Cámara**, Backend Software Engineer
+[GitHub](https://github.com/israelparra) · [LinkedIn](https://www.linkedin.com/in/israelparracamara)
